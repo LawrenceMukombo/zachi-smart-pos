@@ -201,11 +201,12 @@ async function getEodReport(req, res) {
         const movementSummary = {};
         movements.rows.forEach(m => { movementSummary[m.movement_type] = { count: parseInt(m.count), total: parseFloat(m.total) }; });
 
-        // Sales for this session date (approximate: between open and close)
+        // Sales for this session window (exclude voided sales)
         const salesQuery = await pool.query(`
             SELECT COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS total
             FROM sales
-            WHERE created_at >= $1 AND created_at <= COALESCE($2, NOW())
+            WHERE is_voided = FALSE
+              AND transaction_date >= $1 AND transaction_date <= COALESCE($2, NOW())
         `, [s.opened_at, s.closed_at]);
 
         res.json({

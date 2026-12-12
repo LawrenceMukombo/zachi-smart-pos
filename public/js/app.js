@@ -190,8 +190,16 @@ const App = {
     // Delegates to API.clearToken() so the correct sessionStorage keys
     // ('zspos_token' / 'zspos_user') are always used.
     logout() {
-        if (this.idleTimer) clearTimeout(this.idleTimer);
+        if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+        if (this._idleHandler && this._idleEvents) {
+            this._idleEvents.forEach((ev) => document.removeEventListener(ev, this._idleHandler));
+            this._idleHandler = null;
+        }
         if (this._permsPoll) { clearInterval(this._permsPoll); this._permsPoll = null; }
+        if (this._syncPullTimer) { clearInterval(this._syncPullTimer); this._syncPullTimer = null; }
+        this.state.permsWildcard = false;
+        this.state.perms = new Set();
+        this.state.currentUser = null;
         API.clearToken();
         this.stopClock();
         this.showLogin();
@@ -282,6 +290,11 @@ const App = {
         // Events to listen for activity
         const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'];
 
+        // Detach any prior idle listener before attaching a fresh one
+        if (this._idleHandler && this._idleEvents) {
+            this._idleEvents.forEach((ev) => document.removeEventListener(ev, this._idleHandler));
+        }
+
         // Debounce the reset to avoid performance issues
         let lastActivity = Date.now();
         const handleActivity = () => {
@@ -291,9 +304,10 @@ const App = {
                 lastActivity = now;
             }
         };
+        this._idleHandler = handleActivity;
+        this._idleEvents = events;
 
         events.forEach(event => {
-            document.removeEventListener(event, handleActivity); // clear old listeners if any
             document.addEventListener(event, handleActivity);
         });
 

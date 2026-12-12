@@ -46,8 +46,19 @@
     // Non-bubbling events handled in the capture phase
     const CAPTURE_EVENTS = ['blur', 'focus', 'load', 'error'];
 
+    // Block dangerous globals and prototype-chain traversal in data-on-* handlers
+    const BLOCKED_ROOTS = new Set([
+        'API', 'DB', 'fetch', 'eval', 'Function', 'window', 'self', 'globalThis',
+        'document', 'location', 'history', 'localStorage', 'sessionStorage',
+        'XMLHttpRequest', 'WebSocket', 'navigator', 'setTimeout', 'setInterval',
+        'importScripts', 'open', 'postMessage',
+    ]);
+    const BLOCKED_SEGMENTS = new Set(['constructor', '__proto__', 'prototype']);
+
     function resolveFn(path) {
         const parts = path.split('.');
+        if (parts.length === 0 || BLOCKED_ROOTS.has(parts[0])) return null;
+        if (parts.some((p) => !p || BLOCKED_SEGMENTS.has(p))) return null;
         let obj = window;
         for (let i = 0; i < parts.length - 1; i++) {
             obj = obj && obj[parts[i]];

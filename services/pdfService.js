@@ -111,8 +111,10 @@ function K(n) {
 }
 
 function _resolveLogoPath(logoSetting) {
-    const rel = (logoSetting || '/logo.png').replace(/^\/+/, '');
-    const abs = path.join(__dirname, '..', 'public', rel);
+    const publicDir = path.resolve(__dirname, '..', 'public');
+    const rel = String(logoSetting || '/logo.png').replace(/^\/+/, '');
+    const abs = path.resolve(publicDir, rel);
+    if (!abs.startsWith(publicDir + path.sep)) return null;
     return fs.existsSync(abs) ? abs : null;
 }
 

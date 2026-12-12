@@ -1,12 +1,24 @@
 const pool = require('../db/pool');
 const settingsCache = require('../utils/settingsCache');
 
-// GET /api/settings — return all key/value pairs
+const SENSITIVE_KEY_RE = /(token|secret|password|api_key|webhook_url)/i;
+const MASKED_SECRET = '********';
+
+// GET /api/settings — return key/value pairs (sensitive keys stripped for non-directors,
+// secret tokens masked even for directors so plaintext credentials are never echoed).
 exports.getSettings = async (req, res) => {
     try {
+        const isDirector = req.user && req.user.role === 'director';
         const result = await pool.query('SELECT setting_key, setting_value FROM system_settings');
         const settings = {};
         result.rows.forEach((row) => {
+            if (SENSITIVE_KEY_RE.test(row.setting_key)) {
+                if (!isDirector) return;
+                if (/(token|secret|password|api_key)/i.test(row.setting_key)) {
+                    settings[row.setting_key] = row.setting_value ? MASKED_SECRET : '';
+                    return;
+                }
+            }
             settings[row.setting_key] = row.setting_value;
         });
         res.json(settings);
@@ -20,6 +32,11 @@ exports.getSettings = async (req, res) => {
 exports.updateSetting = async (req, res) => {
     const { key } = req.params;
     const { value } = req.body;
+
+    // If the UI echoes back the masked placeholder for a secret key, preserve the stored value.
+    if (value === MASKED_SECRET && /(token|secret|password|api_key)/i.test(key)) {
+        return res.json({ setting_key: key, setting_value: MASKED_SECRET, preserved: true });
+    }
 
     try {
         // setting_value is jsonb. node-pg serialises JS arrays as Postgres

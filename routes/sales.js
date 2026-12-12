@@ -61,7 +61,7 @@ router.delete('/:id', auth, authorize('director'), idempotency(), auditLog('DELE
 router.delete('/:id/items/:itemId', auth, authorize('director'), idempotency(), auditLog('REMOVE_SALE_ITEM', 'sales'), ctrl.removeSaleItem);
 
 // Email Receipt
-router.post('/receipt/email', auth, idempotency(), ctrl.emailReceipt);
+router.post('/receipt/email', auth, authorize('director', 'manager', 'cashier'), idempotency(), ctrl.emailReceipt);
 
 // Backlog sales entry (Director only — allows historical transaction_date + skip_stock_adjustment)
 router.post('/backlog', auth, authorize('director'), idempotency(), auditLog('BACKLOG_SALE', 'sales'), ctrl.createSale);

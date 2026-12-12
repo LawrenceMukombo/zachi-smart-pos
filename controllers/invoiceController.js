@@ -214,6 +214,11 @@ async function updateInvoiceStatus(req, res) {
         if (!allowed.includes(status)) {
             return res.status(400).json({ error: 'Invalid status.', allowed });
         }
+        const existing = await pool.query('SELECT status FROM invoices WHERE invoice_id = $1', [id]);
+        if (existing.rows.length === 0) return res.status(404).json({ error: 'Invoice not found.' });
+        if (existing.rows[0].status === 'Paid' && status === 'Draft') {
+            return res.status(409).json({ error: 'Cannot revert a paid invoice back to Draft.' });
+        }
         const r = await pool.query(
             `UPDATE invoices
              SET status = $1, updated_at = NOW()
@@ -221,7 +226,6 @@ async function updateInvoiceStatus(req, res) {
              RETURNING *`,
             [status, id]
         );
-        if (r.rows.length === 0) return res.status(404).json({ error: 'Invoice not found.' });
         res.json(r.rows[0]);
     } catch (err) {
         console.error('[invoices] status failed:', err);
@@ -254,9 +258,18 @@ async function recordPayment(req, res) {
             await client.query('ROLLBACK');
             return res.status(409).json({ error: 'Cannot pay a voided invoice.' });
         }
+        if (cur.status === 'Paid') {
+            await client.query('ROLLBACK');
+            return res.status(409).json({ error: 'Invoice is already fully paid.' });
+        }
 
-        const newPaid = Number(cur.amount_paid) + amt;
         const total = Number(cur.total_amount);
+        const remaining = parseFloat((total - Number(cur.amount_paid)).toFixed(2));
+        if (amt > remaining + 0.01) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ error: `Payment exceeds remaining balance (${remaining.toFixed(2)}).` });
+        }
+        const newPaid = Math.min(total, parseFloat((Number(cur.amount_paid) + amt).toFixed(2)));
         const newStatus = newPaid >= total - 0.0001 ? 'Paid' : (cur.status === 'Draft' ? 'Issued' : cur.status);
 
         const r = await client.query(
@@ -272,7 +285,8 @@ async function recordPayment(req, res) {
     } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
         console.error('[invoices] payment failed:', err);
-        res.status(500).json({ error: err.message || 'Server error.' });
+        const msg = process.env.NODE_ENV === 'production' ? 'Server error recording payment.' : (err.message || 'Server error.');
+        res.status(500).json({ error: msg });
     } finally {
         client.release();
     }

@@ -20,7 +20,7 @@ function walk(dir, base, out) {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const e of entries) {
         if (base === '' && EXCLUDE_TOP_LEVEL.has(e.name)) continue;
-        if (e.name.startsWith('.')) continue;
+        if (e.name.startsWith('.') || e.name.endsWith('.bak') || e.name === 'extract_colors.html') continue;
         const abs = path.join(dir, e.name);
         const rel = base ? `${base}/${e.name}` : e.name;
         if (e.isDirectory()) {

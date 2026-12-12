@@ -55,8 +55,8 @@ class CreditGuardError extends Error {
  * @returns {Promise<{stock_quantity: number, name: string}>} new balance + product name
  */
 async function decrementStock(client, productId, quantity) {
-    if (!Number.isFinite(quantity) || quantity <= 0) {
-        throw new StockGuardError('Quantity must be a positive number.', { productId, quantity });
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+        throw new StockGuardError('Quantity must be a positive whole number.', { productId, quantity });
     }
     const r = await client.query(
         `UPDATE products

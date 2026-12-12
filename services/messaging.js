@@ -27,11 +27,12 @@ async function _loadConfig() {
             [SETTING_KEYS]
         );
         for (const row of r.rows) out[row.setting_key] = row.setting_value;
+        cache = out;
+        cacheAt = now;
     } catch (e) {
         console.error('[messaging] load config failed:', e.message);
+        return cache || out;
     }
-    cache = out;
-    cacheAt = now;
     return out;
 }
 
@@ -52,7 +53,27 @@ function _normPhone(p) {
     return String(p || '').replace(/[\s\-()]/g, '').trim();
 }
 
+function _isSafeWebhookUrl(rawUrl) {
+    try {
+        const u = new URL(rawUrl);
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+        const h = u.hostname.toLowerCase();
+        if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0' || h.endsWith('.local')) {
+            return false;
+        }
+        if (/^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
+            return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 async function _postWebhook({ url, token, body, timeoutMs }) {
+    if (!_isSafeWebhookUrl(url)) {
+        return { ok: false, status: 400, detail: 'Unsafe or invalid webhook URL.' };
+    }
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
     const ctrl = new AbortController();

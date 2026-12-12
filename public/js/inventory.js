@@ -282,7 +282,7 @@ const Inventory = {
             this._sortKey = key;
             this._sortDir = 'asc';
         }
-        const items = [...(this._displayedItems || this.products || [])];
+        const items = [...(this._filteredItems || this.products || [])];
         const dir = this._sortDir === 'asc' ? 1 : -1;
 
         const getVal = (p, k) => {

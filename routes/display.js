@@ -42,8 +42,18 @@ function broadcast(terminal, event, data) {
  * worst case is a customer screen showing a cart total. We keep the
  * push endpoint authenticated so only logged-in cashiers can write.
  */
+const MAX_TERMINALS = 50;
+const MAX_SUBS_PER_TERMINAL = 20;
+
 router.get('/stream', (req, res) => {
-    const terminal = (req.query.terminal || 'main').toString().slice(0, 32);
+    const terminal = (req.query.terminal || 'main').toString().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'main';
+    if (!channels.has(terminal) && channels.size >= MAX_TERMINALS) {
+        return res.status(429).json({ error: 'Too many active display terminals.' });
+    }
+    const subs = getChannel(terminal);
+    if (subs.size >= MAX_SUBS_PER_TERMINAL) {
+        return res.status(429).json({ error: 'Too many connections for this terminal.' });
+    }
 
     res.set({
         'Content-Type': 'text/event-stream',
@@ -54,7 +64,6 @@ router.get('/stream', (req, res) => {
     res.flushHeaders?.();
     res.write(': connected\n\n');
 
-    const subs = getChannel(terminal);
     subs.add(res);
 
     // Replay last state immediately so the screen isn't blank on reload
@@ -69,6 +78,7 @@ router.get('/stream', (req, res) => {
     req.on('close', () => {
         clearInterval(hb);
         subs.delete(res);
+        if (subs.size === 0) channels.delete(terminal);
     });
 });
 

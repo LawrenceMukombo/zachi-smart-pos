@@ -64,27 +64,57 @@ function clampLimit(raw, def, max) {
  * costs ~1 ms locally and exercises the exact middleware stack the
  * client would hit.
  */
+const path = require('path');
+const auditLog = require('../middleware/audit');
+
+const ALLOWED_REPLAY_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
 function replayOperation(baseReq, op) {
     return new Promise((resolve) => {
         const method = String(op.method || 'POST').toUpperCase();
+        if (!ALLOWED_REPLAY_METHODS.has(method)) {
+            return resolve({
+                status: 400,
+                error: { error: 'Unsupported HTTP method for sync replay.' },
+            });
+        }
         // Clients queue endpoints as the path the app code passes to
         // API.request() — e.g. "/customers" — because API.baseUrl ("/api")
         // is concatenated only at fetch time. Sync replays therefore arrive
         // here without the "/api/" prefix. Accept both forms and normalize
         // so the loopback request always hits the real router mount point.
-        let endpoint = op.endpoint || '/';
-        if (!endpoint.startsWith('/')) endpoint = `/${endpoint}`;
-        if (!endpoint.startsWith('/api/')) {
-            endpoint = `/api${endpoint}`;
-        }
-
-        // Disallow recursive sync calls — would loop forever.
-        if (endpoint.startsWith('/api/sync/')) {
+        let rawEndpoint = String(op.endpoint || '/').trim();
+        if (rawEndpoint.includes('..') || rawEndpoint.includes('\\')) {
             return resolve({
                 status: 400,
-                error: { error: 'Cannot replay sync endpoints via push.' },
+                error: { error: 'Invalid sync replay endpoint.' },
             });
         }
+        const qIdx = rawEndpoint.indexOf('?');
+        let pathPart = qIdx === -1 ? rawEndpoint : rawEndpoint.slice(0, qIdx);
+        const queryPart = qIdx === -1 ? '' : rawEndpoint.slice(qIdx);
+        if (!pathPart.startsWith('/')) pathPart = `/${pathPart}`;
+        pathPart = path.posix.normalize(pathPart);
+        if (!pathPart.toLowerCase().startsWith('/api/')) {
+            pathPart = `/api${pathPart}`;
+        }
+        const lowerPath = pathPart.toLowerCase();
+
+        // Disallow recursive sync calls and auth endpoints — prevents
+        // amplification loops and credential replay.
+        if (
+            !lowerPath.startsWith('/api/') ||
+            lowerPath === '/api/sync' ||
+            lowerPath.startsWith('/api/sync/') ||
+            lowerPath === '/api/auth' ||
+            lowerPath.startsWith('/api/auth/')
+        ) {
+            return resolve({
+                status: 400,
+                error: { error: 'Cannot replay sync or auth endpoints via push.' },
+            });
+        }
+        const endpoint = `${pathPart}${queryPart}`;
 
         const bodyJson = op.body == null ? '' : JSON.stringify(op.body);
         const bodyBuf = Buffer.from(bodyJson, 'utf8');
@@ -230,7 +260,7 @@ async function push(req, res) {
                         op.idempotencyKey || null,
                         op.endpoint.slice(0, 255),
                         op.method,
-                        op.body == null ? null : op.body,
+                        op.body == null ? null : auditLog.sanitize(op.body),
                         String(outcome.status),
                         outcome.error && outcome.error.error
                             ? String(outcome.error.error).slice(0, 500)

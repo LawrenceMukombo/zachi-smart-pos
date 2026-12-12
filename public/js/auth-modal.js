@@ -70,22 +70,28 @@
         // legacy form) or the hash route (`#/reset-password?token=…`, the
         // shape the backend currently emails out).
         function readResetToken() {
+            let found = null;
             try {
                 const search = new URLSearchParams(window.location.search);
-                if (search.get('reset_token')) return search.get('reset_token');
-                if (search.get('token')) return search.get('token');
+                if (search.get('reset_token')) found = search.get('reset_token');
+                else if (search.get('token')) found = search.get('token');
 
-                const hash = window.location.hash || '';
-                const qIdx = hash.indexOf('?');
-                if (qIdx >= 0) {
-                    const hashParams = new URLSearchParams(hash.slice(qIdx + 1));
-                    if (hashParams.get('token')) return hashParams.get('token');
-                    if (hashParams.get('reset_token')) return hashParams.get('reset_token');
+                if (!found) {
+                    const hash = window.location.hash || '';
+                    const qIdx = hash.indexOf('?');
+                    if (qIdx >= 0) {
+                        const hashParams = new URLSearchParams(hash.slice(qIdx + 1));
+                        if (hashParams.get('token')) found = hashParams.get('token');
+                        else if (hashParams.get('reset_token')) found = hashParams.get('reset_token');
+                    }
+                }
+                if (found && window.history && typeof window.history.replaceState === 'function') {
+                    window.history.replaceState(null, '', window.location.pathname);
                 }
             } catch (_) {
                 // Fall through and return null.
             }
-            return null;
+            return found;
         }
 
         resetForm.addEventListener('submit', async function (e) {

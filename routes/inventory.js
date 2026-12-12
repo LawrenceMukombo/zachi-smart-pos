@@ -7,8 +7,7 @@ const auditLog = require('../middleware/audit');
 const idempotency = require('../middleware/idempotency');
 const ctrl = require('../controllers/inventoryController');
 
-const multer = require('multer');
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = require('../middleware/upload');
 
 // Reads stay broadly available — every staff role needs to see stock.
 router.get('/', auth, authorize('director', 'manager', 'cashier', 'designer'), ctrl.getInventory);

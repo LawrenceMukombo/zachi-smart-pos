@@ -439,11 +439,12 @@ users(user_id, username, full_name, role, is_active)
 
 const FORBIDDEN_SQL = /\b(insert|update|delete|drop|alter|truncate|grant|revoke|create|copy|merge|vacuum|analyze|reindex|cluster|do|call|set|reset|listen|notify|begin|commit|rollback|savepoint|lock)\b/i;
 const PG_SYSTEM = /\b(pg_[a-z_]+|information_schema|current_user|session_user|current_database|current_setting|version)\b/i;
-// Sensitive columns the LLM must never project, even from allowed tables.
-const FORBIDDEN_COLUMNS = /\b(password_hash|password|secret|api_key|token|reset_token|2fa_secret|totp_secret)\b/i;
-// Whitelist of tables the AI is allowed to query. Anything else => reject.
+// Sensitive columns & row-serializer functions the LLM must never project.
+const FORBIDDEN_COLUMNS = /\b(password_hash|password|secret|api_key|token|reset_token|2fa_secret|totp_secret|row_to_json|to_json|to_jsonb|json_agg|lateral)\b/i;
+// Whitelist of tables the AI is allowed to query. `users` is intentionally
+// excluded to prevent any exposure of password_hash or account metadata.
 const ALLOWED_TABLES = new Set([
-    'products', 'services', 'customers', 'sales', 'sale_items', 'users',
+    'products', 'services', 'customers', 'sales', 'sale_items',
 ]);
 
 function extractSql(text) {
@@ -452,7 +453,8 @@ function extractSql(text) {
 }
 
 function extractReferencedTables(sql) {
-    // Pull every identifier following FROM or JOIN. Strip schema prefixes ("public.products" → "products").
+    // Pull every identifier following FROM or JOIN, including comma-separated
+    // table lists after FROM (e.g. `FROM products, users`).
     const refs = new Set();
     const re = /\b(?:from|join)\s+([a-zA-Z_][\w."]*)/gi;
     let m;
@@ -464,6 +466,13 @@ function extractReferencedTables(sql) {
     return refs;
 }
 
+function hasCommaJoinInFrom(sql) {
+    // Detect `FROM tbl1 [alias], tbl2` patterns that bypass single-table FROM regex.
+    const fromSegments = sql.match(/\bfrom\s+([\s\S]*?)(?=\b(?:where|group\s+by|order\s+by|limit|having|union|intersect|except|join|inner\s+join|left\s+join|right\s+join|full\s+join|cross\s+join|\))|$)/gi);
+    if (!fromSegments) return false;
+    return fromSegments.some((seg) => seg.includes(','));
+}
+
 function looksSafe(sql) {
     if (!sql || sql.length > 4000) return false;
     if (!/^\s*(with|select)\b/i.test(sql)) return false;
@@ -472,6 +481,9 @@ function looksSafe(sql) {
     if (FORBIDDEN_COLUMNS.test(sql)) return false;
     if (sql.includes(';')) return false; // disallow multi-statement
     if (sql.includes('--') || sql.includes('/*')) return false; // disallow comments (could hide intent)
+    if (/\bselect\s+\*/i.test(sql) || /\.\s*\*/.test(sql)) return false; // disallow SELECT * / alias.*
+    if (/\btable\s+[a-zA-Z_"]/i.test(sql)) return false; // disallow PostgreSQL TABLE <name> shorthand
+    if (hasCommaJoinInFrom(sql)) return false; // disallow comma-joins
     // Every referenced table must be in our allowlist.
     const tables = extractReferencedTables(sql);
     if (tables.size === 0) return false;
@@ -545,7 +557,10 @@ async function ask(req, res) {
         });
     } catch (err) {
         console.error('AI ask error:', err.message);
-        res.status(500).json({ error: 'AI query failed: ' + (err.message || 'unknown error') });
+        const msg = process.env.NODE_ENV === 'production'
+            ? 'AI query failed.'
+            : 'AI query failed: ' + (err.message || 'unknown error');
+        res.status(500).json({ error: msg });
     }
 }
 

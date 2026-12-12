@@ -454,7 +454,7 @@ async function convertToSale(req, res) {
             quote.total_amount,
             0, // amount_paid
             0, // change_due
-            'Pending', // payment_status
+            'Credit', // payment_status (matches getCreditOrders filter)
             req.user.user_id
         ]);
         const saleId = saleRes.rows[0].sale_id;
@@ -473,12 +473,10 @@ async function convertToSale(req, res) {
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             `, [saleId, itemType, item.product_id, item.service_id, item.description, item.quantity, item.unit_price, item.line_total]);
 
-            // Reduce Stock if Product
+            // Reduce Stock if Product (using atomic guard to prevent negative stock)
             if (item.product_id) {
-                await client.query(`
-                    UPDATE products SET stock_quantity = stock_quantity - $1 
-                    WHERE product_id = $2
-                `, [item.quantity, item.product_id]);
+                const { decrementStock } = require('../utils/atomicStock');
+                await decrementStock(client, item.product_id, Number(item.quantity));
 
                 // Log Movement
                 await client.query(`
@@ -496,12 +494,15 @@ async function convertToSale(req, res) {
         // the partial UNIQUE on invoices.source_sale_id keeps this
         // idempotent across sync retries.
         let invoice = null;
+        await client.query('SAVEPOINT sp_quote_auto_invoice');
         try {
             const { createInvoiceFromSale } = require('../services/invoiceFromSource');
             invoice = await createInvoiceFromSale(client, saleId, {
                 createdBy: req.user && req.user.user_id,
             });
+            await client.query('RELEASE SAVEPOINT sp_quote_auto_invoice');
         } catch (invErr) {
+            await client.query('ROLLBACK TO SAVEPOINT sp_quote_auto_invoice');
             console.error('[convertToSale] auto-invoice failed (conversion still commits):', invErr.message);
         }
 
@@ -515,9 +516,10 @@ async function convertToSale(req, res) {
         });
 
     } catch (err) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         console.error('Convert quote error:', err);
-        res.status(500).json({ error: err.message || 'Server error' });
+        const msg = process.env.NODE_ENV === 'production' ? 'Server error converting quote.' : (err.message || 'Server error');
+        res.status(500).json({ error: msg });
     } finally {
         client.release();
     }

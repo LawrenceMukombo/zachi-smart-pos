@@ -50,7 +50,9 @@ exports.getRates = async (req, res) => {
         const overrides = await loadOverrides();
 
         const now = Date.now();
-        const force = req.query && (req.query.refresh === '1' || req.query.refresh === 'true');
+        const FORCE_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
+        const requestedForce = req.query && (req.query.refresh === '1' || req.query.refresh === 'true');
+        const force = requestedForce && (!lastFetch || (now - lastFetch >= FORCE_REFRESH_COOLDOWN_MS));
         let liveRates = null;
         let sourceUsed = 'cache';
         if (!force && ratesCache && (now - lastFetch < CACHE_DURATION)) {

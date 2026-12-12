@@ -31,11 +31,18 @@ const API = {
      * lookup is always synchronous.
      */
     _resolveBaseUrl() {
+        // Only allow custom backend URL override inside native shells (Capacitor / Tauri).
+        // On web/PWA, always use same-origin `/api` to prevent API base-URL hijacking.
+        const isNative = Boolean(
+            (typeof window !== 'undefined' && window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) ||
+            (typeof window !== 'undefined' && (window.IS_TAURI_DESKTOP || window.__TAURI__ || window.__TAURI_INTERNALS__))
+        );
+        if (!isNative) return this.baseUrl;
         try {
             const u = localStorage.getItem('zspos_backend_url');
             if (u) {
                 const trimmed = String(u).trim().replace(/\/+$/, '');
-                if (trimmed) return `${trimmed}/api`;
+                if (trimmed && /^https?:\/\//i.test(trimmed)) return `${trimmed}/api`;
             }
         } catch (_) { /* storage disabled */ }
         return this.baseUrl;
@@ -51,6 +58,7 @@ const API = {
         this.token = null;
         sessionStorage.removeItem('zspos_token');
         sessionStorage.removeItem('zspos_user');
+        try { localStorage.removeItem('zspos_perms_cache'); } catch (_) {}
     },
 
     // ── Device identity (one per install, stored in localStorage) ──
@@ -258,9 +266,11 @@ const API = {
             const devId = deviceId || 'local';
             return {
                 sale_id: tempId,
+                tempId: tempId,
                 sale_number: `ZC-OFF-${devId}-${nextN}`,
                 client_op_id: meta.clientOpId,
-                total_amount: body && body.amount_paid ? body.amount_paid : 0,
+                total_amount: (body && body.total_amount != null) ? body.total_amount : ((body && body.amount_paid) ? body.amount_paid : 0),
+                amount_paid: (body && body.amount_paid != null) ? body.amount_paid : 0,
                 items: body && body.items,
                 payment_method: body && body.payment_method,
                 is_offline: true,

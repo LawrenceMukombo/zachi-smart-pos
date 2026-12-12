@@ -53,85 +53,94 @@ async function adjustStock(req, res) {
         if (!product_id || !adjustment_type || quantity === undefined) {
             return res.status(400).json({ error: 'Missing required fields.' });
         }
-
-        await pool.query('BEGIN');
-
-        // 1. Get current state
-        const p = await pool.query('SELECT stock_quantity, reorder_level, name, sku FROM products WHERE product_id = $1 FOR UPDATE', [product_id]);
-        if (p.rows.length === 0) {
-            await pool.query('ROLLBACK');
-            return res.status(404).json({ error: 'Product not found.' });
-        }
-        const product = p.rows[0];
-        const currentQty = product.stock_quantity;
-        const targetQty = parseInt(quantity);
-
-        // 2. Calculate delta
-        let delta = 0;
-        let finalQty = currentQty;
-
-        if (adjustment_type === 'increase') {
-            delta = targetQty;
-            finalQty = currentQty + delta;
-        } else if (adjustment_type === 'decrease') {
-            delta = -targetQty;
-            finalQty = currentQty + delta;
-        } else if (adjustment_type === 'set') {
-            delta = targetQty - currentQty;
-            finalQty = targetQty;
-        } else {
-            await pool.query('ROLLBACK');
-            return res.status(400).json({ error: 'Invalid adjustment type.' });
+        const targetQty = parseInt(quantity, 10);
+        if (!Number.isInteger(targetQty) || targetQty < 0) {
+            return res.status(400).json({ error: 'Quantity must be a non-negative integer.' });
         }
 
-        if (delta === 0 && !items_per_pack && !remarks) {
-            await pool.query('ROLLBACK');
-            return res.status(400).json({ error: 'No changes detected.' });
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN');
+
+            // 1. Get current state
+            const p = await client.query('SELECT stock_quantity, reorder_level, name, sku FROM products WHERE product_id = $1 FOR UPDATE', [product_id]);
+            if (p.rows.length === 0) {
+                await client.query('ROLLBACK');
+                return res.status(404).json({ error: 'Product not found.' });
+            }
+            const product = p.rows[0];
+            const currentQty = product.stock_quantity;
+
+            // 2. Calculate delta
+            let delta = 0;
+            let finalQty = currentQty;
+
+            if (adjustment_type === 'increase') {
+                delta = targetQty;
+                finalQty = currentQty + delta;
+            } else if (adjustment_type === 'decrease') {
+                delta = -targetQty;
+                finalQty = currentQty + delta;
+            } else if (adjustment_type === 'set') {
+                delta = targetQty - currentQty;
+                finalQty = targetQty;
+            } else {
+                await client.query('ROLLBACK');
+                return res.status(400).json({ error: 'Invalid adjustment type.' });
+            }
+
+            if (delta === 0 && !items_per_pack && !remarks) {
+                await client.query('ROLLBACK');
+                return res.status(400).json({ error: 'No changes detected.' });
+            }
+
+            // 3. Record in stock_adjustments
+            const adjustmentNotes = notes || remarks || '';
+
+            const adj = await client.query(`
+                INSERT INTO stock_adjustments (product_id, adjustment_type, quantity, reason, notes, status, approved_by, approved_at, performed_by)
+                VALUES ($1, $2, $3, $4, $5, 'Approved', $6, NOW(), $6)
+                RETURNING adjustment_id
+            `, [product_id, adjustment_type, Math.abs(delta), reason, adjustmentNotes, req.user.user_id]);
+
+            // 4. Update product stock and new fields
+            await client.query(`
+                UPDATE products SET 
+                    stock_quantity = $1, 
+                    items_per_pack = COALESCE($2, items_per_pack),
+                    remarks = COALESCE($3, remarks),
+                    updated_at = NOW()
+                WHERE product_id = $4
+            `, [finalQty, items_per_pack || null, remarks || null, product_id]);
+
+            // 5. Record movement
+            if (delta !== 0) {
+                await client.query(`
+                    INSERT INTO inventory_movements (product_id, movement_type, quantity, reference_type, reference_id, reason, balance_after, performed_by)
+                    VALUES ($1, 'ADJUSTMENT', $2, 'adjustment', $3, $4, $5, $6)
+                `, [product_id, delta, adj.rows[0].adjustment_id, reason, finalQty, req.user.user_id]);
+            }
+
+            await client.query('COMMIT');
+
+            // 6. Check Low Stock (after commit)
+            if (finalQty <= product.reorder_level) {
+                NotificationController.notifyRole(
+                    ['director', 'manager'],
+                    'low_stock',
+                    `Low Stock Alert: ${product.name} (${product.sku}) is at ${finalQty}`,
+                    product_id
+                );
+            }
+
+            res.json({ message: 'Stock adjusted successfully.', new_balance: finalQty });
+        } catch (innerErr) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw innerErr;
+        } finally {
+            client.release();
         }
-
-        // 3. Record in stock_adjustments
-        // Map 'remarks' from form to 'notes' if notes is empty, or combine them
-        const adjustmentNotes = notes || remarks || '';
-
-        const adj = await pool.query(`
-            INSERT INTO stock_adjustments (product_id, adjustment_type, quantity, reason, notes, status, approved_by, approved_at, performed_by)
-            VALUES ($1, $2, $3, $4, $5, 'Approved', $6, NOW(), $6)
-            RETURNING adjustment_id
-        `, [product_id, adjustment_type, Math.abs(delta), reason, adjustmentNotes, req.user.user_id]);
-
-        // 4. Update product stock and new fields
-        // Only update items_per_pack/remarks if provided/changed
-        await pool.query(`
-            UPDATE products SET 
-                stock_quantity = $1, 
-                items_per_pack = COALESCE($2, items_per_pack),
-                remarks = COALESCE($3, remarks),
-                updated_at = NOW()
-            WHERE product_id = $4
-        `, [finalQty, items_per_pack || null, remarks || null, product_id]);
-
-        // 5. Check Low Stock
-        if (finalQty <= product.reorder_level) {
-            NotificationController.notifyRole(
-                ['director', 'manager'],
-                'low_stock',
-                `Low Stock Alert: ${product.name} (${product.sku}) is at ${finalQty}`,
-                product_id
-            );
-        }
-
-        // 6. Record movement
-        if (delta !== 0) {
-            await pool.query(`
-                INSERT INTO inventory_movements (product_id, movement_type, quantity, reference_type, reference_id, reason, balance_after, performed_by)
-                VALUES ($1, 'ADJUSTMENT', $2, 'adjustment', $3, $4, $5, $6)
-            `, [product_id, delta, adj.rows[0].adjustment_id, reason, finalQty, req.user.user_id]);
-        }
-
-        await pool.query('COMMIT');
-        res.json({ message: 'Stock adjusted successfully.', new_balance: finalQty });
     } catch (err) {
-        await pool.query('ROLLBACK');
         console.error('Adjust stock error:', err);
         res.status(500).json({ error: 'Server error.' });
     }
@@ -139,41 +148,43 @@ async function adjustStock(req, res) {
 
 /** POST /api/inventory/stocktake — Commit full stocktake */
 async function saveStocktake(req, res) {
+    const client = await pool.connect();
     try {
         const { items, notes } = req.body;
         // items: [{ product_id, actual_quantity }]
 
-        if (!items || items.length === 0) return res.status(400).json({ error: 'No items provided.' });
+        if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'No items provided.' });
 
-        await pool.query('BEGIN');
+        await client.query('BEGIN');
 
         let adjustmentCount = 0;
 
         for (const item of items) {
-            const p = await pool.query('SELECT stock_quantity FROM products WHERE product_id = $1', [item.product_id]);
+            if (item.actual_quantity === null || item.actual_quantity === undefined || item.actual_quantity === '') {
+                continue;
+            }
+            const actualQty = parseInt(item.actual_quantity, 10);
+            if (!Number.isInteger(actualQty) || actualQty < 0) continue;
+
+            const p = await client.query('SELECT stock_quantity FROM products WHERE product_id = $1 FOR UPDATE', [item.product_id]);
             if (p.rows.length === 0) continue;
 
             const currentQty = p.rows[0].stock_quantity;
-            const actualQty = parseInt(item.actual_quantity);
             const delta = actualQty - currentQty;
 
             if (delta !== 0) {
-                // Determine type
                 const type = delta > 0 ? 'increase' : 'decrease';
                 const absDelta = Math.abs(delta);
 
-                // Create adjustment record
-                const adj = await pool.query(`
+                const adj = await client.query(`
                     INSERT INTO stock_adjustments (product_id, adjustment_type, quantity, reason, notes, status, approved_by, approved_at, performed_by)
                     VALUES ($1, $2, $3, 'Stocktake', $4, 'Approved', $5, NOW(), $5)
                     RETURNING adjustment_id
                 `, [item.product_id, type, absDelta, notes, req.user.user_id]);
 
-                // Update stock
-                await pool.query('UPDATE products SET stock_quantity = $1, updated_at = NOW() WHERE product_id = $2', [actualQty, item.product_id]);
+                await client.query('UPDATE products SET stock_quantity = $1, updated_at = NOW() WHERE product_id = $2', [actualQty, item.product_id]);
 
-                // Movement
-                await pool.query(`
+                await client.query(`
                     INSERT INTO inventory_movements (product_id, movement_type, quantity, reference_type, reference_id, reason, balance_after, performed_by)
                     VALUES ($1, 'STOCKTAKE', $2, 'stocktake', $3, 'Stocktake Adjustment', $4, $5)
                 `, [item.product_id, delta, adj.rows[0].adjustment_id, actualQty, req.user.user_id]);
@@ -182,13 +193,15 @@ async function saveStocktake(req, res) {
             }
         }
 
-        await pool.query('COMMIT');
+        await client.query('COMMIT');
         res.json({ message: 'Stocktake committed successfully.', adjustments_made: adjustmentCount });
 
     } catch (err) {
-        await pool.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         console.error('Stocktake error:', err);
         res.status(500).json({ error: 'Server error.' });
+    } finally {
+        client.release();
     }
 }
 
@@ -294,45 +307,50 @@ async function uploadStockReceiving(req, res) {
             .pipe(csv())
             .on('data', (data) => results.push(data))
             .on('end', async () => {
-                if (results.length === 0) return res.json({ items: [] });
+                try {
+                    if (results.length === 0) return res.json({ items: [] });
 
-                // Map CSV and try to match existing products by barcode
-                const items = [];
-                for (const row of results) {
-                    // Normalize keys
-                    const r = {};
-                    Object.keys(row).forEach(k => r[k.trim().toLowerCase()] = row[k]);
+                    // Map CSV and try to match existing products by barcode
+                    const items = [];
+                    for (const row of results) {
+                        // Normalize keys
+                        const r = {};
+                        Object.keys(row).forEach(k => r[k.trim().toLowerCase()] = row[k]);
 
-                    const barcode = r.barcode || r.upc || r.sku_barcode || '';
-                    const name = r.name || r.product || r.description || '';
-                    const qty = parseFloat(r.quantity || r.qty || r.amount || 0);
-                    const cost = parseFloat(r.cost_price || r.cost || r.buying_price || 0);
-                    const price = parseFloat(r.unit_price || r.price || r.selling_price || 0);
-                    const category = r.category || 'General';
-                    const unit = r.unit || r.uom || 'pcs';
+                        const barcode = r.barcode || r.upc || r.sku_barcode || '';
+                        const name = r.name || r.product || r.description || '';
+                        const qty = parseFloat(r.quantity || r.qty || r.amount || 0);
+                        const cost = parseFloat(r.cost_price || r.cost || r.buying_price || 0);
+                        const price = parseFloat(r.unit_price || r.price || r.selling_price || 0);
+                        const category = r.category || 'General';
+                        const unit = r.unit || r.uom || 'pcs';
 
-                    if (!barcode && !name) continue;
+                        if (!barcode && !name) continue;
 
-                    let product = null;
-                    if (barcode) {
-                        const pRes = await pool.query('SELECT product_id, name, barcode, cost_price, unit_price FROM products WHERE barcode = $1 AND is_active = true', [barcode]);
-                        if (pRes.rows.length > 0) product = pRes.rows[0];
+                        let product = null;
+                        if (barcode) {
+                            const pRes = await pool.query('SELECT product_id, name, barcode, cost_price, unit_price FROM products WHERE barcode = $1 AND is_active = true', [barcode]);
+                            if (pRes.rows.length > 0) product = pRes.rows[0];
+                        }
+
+                        items.push({
+                            product_id: product ? product.product_id : null,
+                            barcode: barcode || (product ? product.barcode : ''),
+                            name: name || (product ? product.name : ''),
+                            quantity_added: qty,
+                            cost_price: cost || (product ? product.cost_price : 0),
+                            unit_price: price || (product ? product.unit_price : 0),
+                            category: category,
+                            unit_of_measure: unit,
+                            is_new: !product
+                        });
                     }
 
-                    items.push({
-                        product_id: product ? product.product_id : null,
-                        barcode: barcode || (product ? product.barcode : ''),
-                        name: name || (product ? product.name : ''),
-                        quantity_added: qty,
-                        cost_price: cost || (product ? product.cost_price : 0),
-                        unit_price: price || (product ? product.unit_price : 0),
-                        category: category,
-                        unit_of_measure: unit,
-                        is_new: !product
-                    });
+                    res.json(items);
+                } catch (err) {
+                    console.error('Upload stock receiving error:', err);
+                    if (!res.headersSent) res.status(500).json({ error: 'Error processing CSV file.' });
                 }
-
-                res.json(items);
             })
             .on('error', (err) => {
                 console.error('CSV parse error:', err);

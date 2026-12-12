@@ -134,6 +134,7 @@ async function topServices(req, res) {
        JOIN services sv ON si.service_id = sv.service_id
        JOIN sales s ON si.sale_id = s.sale_id
        WHERE si.item_type = 'service'
+         AND si.removed_at IS NULL
          AND s.transaction_date >= $1 AND s.transaction_date <= $2
          AND s.is_voided = FALSE
        GROUP BY sv.service_name, sv.category
@@ -242,6 +243,7 @@ async function serviceVsRetail(req, res) {
            JOIN sales s ON si.sale_id = s.sale_id
            WHERE s.transaction_date >= $1 AND s.transaction_date <= $2
              AND s.is_voided = FALSE
+             AND si.removed_at IS NULL
            GROUP BY item_type`,
             [start, end]
         );
@@ -327,7 +329,7 @@ async function getSalesReports(req, res) {
                 FROM sale_items si
                 JOIN sales s ON si.sale_id = s.sale_id
                 JOIN products p ON si.product_id = p.product_id
-                ${whereClause}${stClause}
+                ${whereClause}${stClause} AND si.removed_at IS NULL
                 GROUP BY p.category ORDER BY total DESC
             `;
         } else if (groupBy === 'product') {
@@ -337,7 +339,7 @@ async function getSalesReports(req, res) {
                 FROM sale_items si
                 JOIN sales s ON si.sale_id = s.sale_id
                 JOIN products p ON si.product_id = p.product_id
-                ${whereClause}${stClause}
+                ${whereClause}${stClause} AND si.removed_at IS NULL
                 GROUP BY p.name, p.sku ORDER BY total DESC ${format === 'csv' ? '' : 'LIMIT 20'}
             `;
         } else {
@@ -539,7 +541,7 @@ async function getFinancials(req, res) {
             SELECT COALESCE(SUM(si.quantity * si.cost_price), 0) as cogs
             FROM sale_items si
             JOIN sales s ON si.sale_id = s.sale_id
-            WHERE s.transaction_date >= $1 AND s.transaction_date <= $2 AND s.is_voided = FALSE AND si.item_type = 'product'
+            WHERE s.transaction_date >= $1 AND s.transaction_date <= $2 AND s.is_voided = FALSE AND si.item_type = 'product' AND si.removed_at IS NULL
         `, [startDate, endDate]);
 
         // 3. Operating Expenses
@@ -688,7 +690,7 @@ async function categoryMargin(req, res) {
             FROM sale_items si
             JOIN sales s ON si.sale_id = s.sale_id
             JOIN products p ON si.product_id = p.product_id
-            WHERE s.transaction_date >= $1 AND s.transaction_date <= $2 AND s.is_voided = FALSE
+            WHERE s.transaction_date >= $1 AND s.transaction_date <= $2 AND s.is_voided = FALSE AND si.removed_at IS NULL
             GROUP BY p.category
             ORDER BY gross_profit DESC
         `, [start, end]);
@@ -762,7 +764,9 @@ async function getAggregatedSales(req, res) {
 async function getPdfReport(req, res) {
     try {
         const PDFDocument = require('pdfkit');
-        const { type = 'daily', startDate, endDate } = req.query;
+        const rawType = String(req.query.type || 'daily').toLowerCase();
+        const type = ['daily', 'sales', 'financials'].includes(rawType) ? rawType : 'daily';
+        const { startDate, endDate } = req.query;
         const today = new Date().toLocaleDateString('en-CA');
         const start = startDate || today;
         const end = endDate || `${today} 23:59:59`;
@@ -845,7 +849,7 @@ async function getPdfReport(req, res) {
             doc.moveDown(0.3);
             drawTable(
                 ['Payment Method', 'Transactions', 'Amount'],
-                revenue.rows.map(r => [r.payment_method.replace('_', ' '), r.txn, fmt(r.gross)]),
+                revenue.rows.map(r => [(r.payment_method || 'Other').replace('_', ' '), r.txn, fmt(r.gross)]),
                 [250, 110, 155]
             );
 
@@ -856,7 +860,7 @@ async function getPdfReport(req, res) {
                 FROM sale_items si
                 JOIN sales s ON si.sale_id = s.sale_id
                 JOIN products p ON si.product_id = p.product_id
-                WHERE s.transaction_date >= $1 AND s.transaction_date <= $2 AND s.is_voided=FALSE
+                WHERE s.transaction_date >= $1 AND s.transaction_date <= $2 AND s.is_voided=FALSE AND si.removed_at IS NULL
                 GROUP BY p.name, p.sku ORDER BY revenue DESC`, [start, end]);
             doc.fontSize(11).fillColor('#000').text('Top Products by Revenue', { underline: true });
             doc.moveDown(0.3);
@@ -872,7 +876,7 @@ async function getPdfReport(req, res) {
                 pool.query(`
                     SELECT
                         COALESCE(SUM(s.subtotal),0) as revenue,
-                        COALESCE((SELECT SUM(si2.quantity * si2.cost_price) FROM sale_items si2 JOIN sales s2 ON si2.sale_id=s2.sale_id WHERE s2.transaction_date>=$1 AND s2.transaction_date<=$2 AND s2.is_voided=FALSE AND si2.item_type='product'),0) as cogs,
+                        COALESCE((SELECT SUM(si2.quantity * si2.cost_price) FROM sale_items si2 JOIN sales s2 ON si2.sale_id=s2.sale_id WHERE s2.transaction_date>=$1 AND s2.transaction_date<=$2 AND s2.is_voided=FALSE AND si2.item_type='product' AND si2.removed_at IS NULL),0) as cogs,
                         COALESCE((SELECT SUM(amount) FROM expenses WHERE expense_date>=$1 AND expense_date<=$2),0) as expenses
                     FROM sales s WHERE s.transaction_date>=$1 AND s.transaction_date<=$2 AND s.is_voided=FALSE`, [start, end]),
                 pool.query(`SELECT COALESCE(SUM(tax_amount),0) as collected FROM sales WHERE transaction_date>=$1 AND transaction_date<=$2 AND is_voided=FALSE`, [start, end])
@@ -944,6 +948,7 @@ async function getProfitMarginReport(req, res) {
               AND s.transaction_date <= $2 
               AND s.is_voided = FALSE
               AND si.item_type = 'product'
+              AND si.removed_at IS NULL
             GROUP BY ${groupClause}
             ORDER BY gross_profit DESC
         `;
@@ -1003,6 +1008,7 @@ async function dashboardCharts(req, res) {
             WHERE s.transaction_date >= NOW() - INTERVAL '30 days'
               AND s.is_voided = FALSE
               AND si.item_type = 'product'
+              AND si.removed_at IS NULL
             GROUP BY p.name
             ORDER BY revenue DESC
             LIMIT 5

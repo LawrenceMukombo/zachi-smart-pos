@@ -2543,12 +2543,55 @@ const POS = {
     SoundManager.trash();
   },
 
+  _evalArithmetic(expr) {
+    // CSP-safe recursive-descent parser for +, -, *, /, unary +/-, parentheses
+    const tokens = expr.match(/\d+(?:\.\d+)?|[+\-*/()]/g);
+    if (!tokens || tokens.join('') !== expr.replace(/\s+/g, '')) {
+      throw new Error('Invalid expression');
+    }
+    let pos = 0;
+    const parseExpr = () => {
+      let val = parseTerm();
+      while (tokens[pos] === '+' || tokens[pos] === '-') {
+        const op = tokens[pos++];
+        const rhs = parseTerm();
+        val = op === '+' ? val + rhs : val - rhs;
+      }
+      return val;
+    };
+    const parseTerm = () => {
+      let val = parseFactor();
+      while (tokens[pos] === '*' || tokens[pos] === '/') {
+        const op = tokens[pos++];
+        const rhs = parseFactor();
+        if (op === '/' && rhs === 0) throw new Error('Division by zero');
+        val = op === '*' ? val * rhs : val / rhs;
+      }
+      return val;
+    };
+    const parseFactor = () => {
+      if (tokens[pos] === '+') { pos++; return parseFactor(); }
+      if (tokens[pos] === '-') { pos++; return -parseFactor(); }
+      if (tokens[pos] === '(') {
+        pos++;
+        const val = parseExpr();
+        if (tokens[pos++] !== ')') throw new Error('Unmatched parenthesis');
+        return val;
+      }
+      const num = Number(tokens[pos++]);
+      if (!Number.isFinite(num)) throw new Error('Expected number');
+      return num;
+    };
+    const result = parseExpr();
+    if (pos !== tokens.length || !Number.isFinite(result)) throw new Error('Invalid expression');
+    return Math.round(result * 1e10) / 1e10;
+  },
+
   calcResult() {
     try {
       const display = document.getElementById('calc-display');
-      // simple safe eval for digits and operators
       if (/^[0-9+\-*/().\s]+$/.test(display.value)) {
-        display.value = eval(display.value) || 0;
+        display.value = this._evalArithmetic(display.value) || 0;
         SoundManager.success();
       }
     } catch (e) {

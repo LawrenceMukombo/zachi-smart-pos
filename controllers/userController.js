@@ -87,12 +87,26 @@ async function getUserPermissions(req, res) {
     }
 }
 
+const ALLOWED_ROLES = new Set(['director', 'manager', 'cashier', 'designer', 'consultant']);
+
+function stripUserSecrets(row) {
+    if (!row || typeof row !== 'object') return row;
+    const { password_hash, ...safe } = row;
+    return safe;
+}
+
 // POST /api/users
 async function createUser(req, res) {
     const { username, password, full_name, role, email, phone } = req.body;
 
     if (!username || !password || !full_name || !role) {
         return res.status(400).json({ error: 'Username, password, full_name, and role are required.' });
+    }
+    if (!ALLOWED_ROLES.has(role)) {
+        return res.status(400).json({ error: 'Invalid role specified.' });
+    }
+    if (typeof password !== 'string' || password.length < 8) {
+        return res.status(400).json({ error: 'Password must be at least 8 characters.' });
     }
 
     try {
@@ -144,17 +158,38 @@ async function updateUser(req, res) {
 
         let passwordHash = oldUser.rows[0].password_hash;
         if (password) {
+            if (typeof password !== 'string' || password.length < 8) {
+                await client.query('ROLLBACK');
+                return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+            }
             const salt = await bcrypt.genSalt(10);
             passwordHash = await bcrypt.hash(password, salt);
+        }
+        if (role !== undefined && !ALLOWED_ROLES.has(role)) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ error: 'Invalid role specified.' });
         }
 
         const result = await client.query(
             `UPDATE users
-             SET full_name = $1, role = $2, email = $3, phone = $4, is_active = $5,
-                 password_hash = $6, updated_at = CURRENT_TIMESTAMP
+             SET full_name = COALESCE($1, full_name),
+                 role = COALESCE($2, role),
+                 email = COALESCE($3, email),
+                 phone = COALESCE($4, phone),
+                 is_active = COALESCE($5, is_active),
+                 password_hash = $6,
+                 updated_at = CURRENT_TIMESTAMP
              WHERE user_id = $7
              RETURNING user_id, username, full_name, role, is_active`,
-            [full_name, role, email, phone, is_active, passwordHash, userId]
+            [
+                full_name !== undefined ? full_name : null,
+                role !== undefined ? role : null,
+                email !== undefined ? email : null,
+                phone !== undefined ? phone : null,
+                is_active !== undefined ? is_active : null,
+                passwordHash,
+                userId,
+            ]
         );
 
         let permResult = null;
@@ -177,7 +212,7 @@ async function updateUser(req, res) {
             [
                 req.user.user_id,
                 userId,
-                JSON.stringify(oldUser.rows[0]),
+                JSON.stringify(stripUserSecrets(oldUser.rows[0])),
                 JSON.stringify({ ...result.rows[0], permissions_change: permResult }),
                 req.ip
             ]
@@ -192,7 +227,10 @@ async function updateUser(req, res) {
     } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
         console.error('Error updating user:', err);
-        res.status(500).json({ error: err.message || 'Server error updating user.' });
+        const msg = process.env.NODE_ENV === 'production'
+            ? 'Server error updating user.'
+            : (err.message || 'Server error updating user.');
+        res.status(500).json({ error: msg });
     } finally {
         client.release();
     }
@@ -219,7 +257,7 @@ async function deleteUser(req, res) {
             await pool.query(
                 `INSERT INTO audit_logs (user_id, action, table_name, record_id, old_value, ip_address)
                  VALUES ($1, 'DELETE_USER', 'users', $2, $3, $4)`,
-                [req.user.user_id, userId, JSON.stringify(user.rows[0]), req.ip]
+                [req.user.user_id, userId, JSON.stringify(stripUserSecrets(user.rows[0])), req.ip]
             );
             res.json({ message: 'User deleted successfully.' });
         } catch (fkErr) {

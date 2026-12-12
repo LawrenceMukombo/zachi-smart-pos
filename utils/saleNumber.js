@@ -63,7 +63,7 @@ async function mintSaleNumber(client, transactionDate) {
         `SELECT sale_number
            FROM sales
           WHERE sale_number LIKE $1
-          ORDER BY sale_number DESC
+          ORDER BY LENGTH(sale_number) DESC, sale_number DESC
           LIMIT 1`,
         [`${prefix}-%`]
     );

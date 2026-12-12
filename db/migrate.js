@@ -163,86 +163,93 @@ async function getExecutedMigrations() {
 
 async function migrate() {
     console.log('[migrate] Checking database migrations...\n');
-    await ensureMigrationsTable();
-    await applyRenameShim();
-    const executed = await getExecutedMigrations();
+    // Acquire a session-level advisory lock so concurrent boots do not race on DDL.
+    const lockClient = await pool.connect();
+    try {
+        await lockClient.query('SELECT pg_advisory_lock(847291034)');
+        await ensureMigrationsTable();
+        await applyRenameShim();
+        const executed = await getExecutedMigrations();
 
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const files = fs
-        .readdirSync(migrationsDir)
-        .filter((f) => f.endsWith('.sql'))
-        .sort();
+        const migrationsDir = path.join(__dirname, 'migrations');
+        const files = fs
+            .readdirSync(migrationsDir)
+            .filter((f) => f.endsWith('.sql'))
+            .sort();
 
-    let ranAny = false;
+        let ranAny = false;
 
-    for (const file of files) {
-        const filePath = path.join(migrationsDir, file);
-        const sql = fs.readFileSync(filePath, 'utf-8');
-        const checksum = sha256(sql);
+        for (const file of files) {
+            const filePath = path.join(migrationsDir, file);
+            const sql = fs.readFileSync(filePath, 'utf-8');
+            const checksum = sha256(sql);
 
-        if (executed.has(file)) {
-            const stored = executed.get(file);
-            // Backfill checksum for legacy rows that were applied before we tracked it.
-            if (!stored) {
-                await pool.query(
-                    'UPDATE migrations SET checksum = $1 WHERE name = $2 AND checksum IS NULL',
-                    [checksum, file]
-                );
-                continue;
-            }
-            if (stored !== checksum) {
-                const aliases = RECOVERED_CHECKSUM_ALIASES[file];
-                if (aliases && aliases.has(stored)) {
-                    console.warn(
-                        `  [warn] ${file} matches a trusted recovered historical checksum; ` +
-                            'normalizing to the current migration checksum.'
-                    );
+            if (executed.has(file)) {
+                const stored = executed.get(file);
+                // Backfill checksum for legacy rows that were applied before we tracked it.
+                if (!stored) {
                     await pool.query(
-                        'UPDATE migrations SET checksum = $1 WHERE name = $2',
+                        'UPDATE migrations SET checksum = $1 WHERE name = $2 AND checksum IS NULL',
                         [checksum, file]
                     );
                     continue;
                 }
-                console.error(
-                    `\n[error] Migration checksum mismatch for ${file}.\n` +
-                        `   Stored:   ${stored}\n` +
-                        `   On disk:  ${checksum}\n` +
-                        `   Applied migrations are immutable. Restore the original file or\n` +
-                        `   write a new follow-on migration instead of editing this one.\n`
+                if (stored !== checksum) {
+                    const aliases = RECOVERED_CHECKSUM_ALIASES[file];
+                    if (aliases && aliases.has(stored)) {
+                        console.warn(
+                            `  [warn] ${file} matches a trusted recovered historical checksum; ` +
+                                'normalizing to the current migration checksum.'
+                        );
+                        await pool.query(
+                            'UPDATE migrations SET checksum = $1 WHERE name = $2',
+                            [checksum, file]
+                        );
+                        continue;
+                    }
+                    console.error(
+                        `\n[error] Migration checksum mismatch for ${file}.\n` +
+                            `   Stored:   ${stored}\n` +
+                            `   On disk:  ${checksum}\n` +
+                            `   Applied migrations are immutable. Restore the original file or\n` +
+                            `   write a new follow-on migration instead of editing this one.\n`
+                    );
+                    process.exit(1);
+                }
+                continue;
+            }
+
+            console.log(`  [run] Executing ${file}...`);
+
+            const statements = splitSqlStatements(sql);
+            const client = await pool.connect();
+            try {
+                await client.query('BEGIN');
+                for (const stmt of statements) {
+                    await client.query(stmt);
+                }
+                await client.query(
+                    'INSERT INTO migrations (name, checksum) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET checksum = EXCLUDED.checksum',
+                    [file, checksum]
                 );
+                await client.query('COMMIT');
+                console.log(`  [ok] ${file} applied successfully (${statements.length} stmts).`);
+                ranAny = true;
+            } catch (err) {
+                await client.query('ROLLBACK').catch(() => {});
+                console.error(`  [error] ${file} failed: ${err.message}`);
                 process.exit(1);
+            } finally {
+                client.release();
             }
-            continue;
         }
 
-        console.log(`  [run] Executing ${file}...`);
-
-        const statements = splitSqlStatements(sql);
-        const client = await pool.connect();
-        try {
-            await client.query('BEGIN');
-            for (const stmt of statements) {
-                await client.query(stmt);
-            }
-            await client.query(
-                'INSERT INTO migrations (name, checksum) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET checksum = EXCLUDED.checksum',
-                [file, checksum]
-            );
-            await client.query('COMMIT');
-            console.log(`  [ok] ${file} applied successfully (${statements.length} stmts).`);
-            ranAny = true;
-        } catch (err) {
-            await client.query('ROLLBACK').catch(() => {});
-            console.error(`  [error] ${file} failed: ${err.message}`);
-            client.release();
-            process.exit(1);
-        } finally {
-            client.release();
-        }
+        if (!ranAny) console.log('  [ok] No new migrations to apply.');
+        else console.log('\n[ok] Migrations up to date.');
+    } finally {
+        await lockClient.query('SELECT pg_advisory_unlock(847291034)').catch(() => {});
+        lockClient.release();
     }
-
-    if (!ranAny) console.log('  [ok] No new migrations to apply.');
-    else console.log('\n[ok] Migrations up to date.');
 }
 
 async function seed() {

@@ -149,12 +149,14 @@ app.use(
                 // refuses to render the page inside a cross-origin
                 // frame. Production deploys still self-host and the
                 // explicit allow-list keeps third-party embedding blocked.
-                'frame-ancestors': [
-                    "'self'",
-                    'https://*.replit.dev',
-                    'https://*.replit.com',
-                    'https://replit.com',
-                ],
+                'frame-ancestors': IS_PROD
+                    ? ["'self'"]
+                    : [
+                        "'self'",
+                        'https://*.replit.dev',
+                        'https://*.replit.com',
+                        'https://replit.com',
+                    ],
                 'base-uri': ["'self'"],
                 'object-src': ["'none'"],
             },
@@ -189,15 +191,19 @@ app.use(
             // Same-origin / curl / Postman / native shells (Capacitor, Tauri) send no Origin
             if (!origin) return callback(null, true);
             if (allowedOrigins.includes(origin)) return callback(null, true);
-            // Allow capacitor:// and tauri:// custom schemes
-            if (/^(capacitor|ionic|tauri|zachi|file):\/\//.test(origin)) return callback(null, true);
+            // Allow capacitor:// and tauri:// custom schemes (file:// only in non-prod)
+            if (/^(capacitor|ionic|tauri|zachi):\/\//.test(origin)) return callback(null, true);
+            if (!IS_PROD && /^file:\/\//.test(origin)) return callback(null, true);
             // Allow native shell loopback origins:
             //   - Capacitor v3+ on Android uses https://localhost (because
             //     androidScheme: "https"), and on iOS uses capacitor://localhost.
             //   - Tauri v2 on Windows uses https://tauri.localhost (and
             //     http://tauri.localhost in some dev configs).
-            //   - Tauri WebView2 / electron variants may use https://localhost.
-            if (/^https?:\/\/(localhost|tauri\.localhost|capacitor\.localhost|ionic\.localhost|zachi\.localhost)(:\d+)?$/i.test(origin)) {
+            //   - Plain http://localhost is restricted to non-prod.
+            if (/^https:\/\/(localhost|tauri\.localhost|capacitor\.localhost|ionic\.localhost|zachi\.localhost)(:\d+)?$/i.test(origin)) {
+                return callback(null, true);
+            }
+            if (!IS_PROD && /^http:\/\/(localhost|tauri\.localhost|capacitor\.localhost|ionic\.localhost|zachi\.localhost)(:\d+)?$/i.test(origin)) {
                 return callback(null, true);
             }
             // Allow Replit dev/preview hosts in non-prod so the in-workspace
@@ -221,7 +227,7 @@ const apiLimiter = rateLimit({
     max: 600,
     standardHeaders: true,
     legacyHeaders: false,
-    skip: (req) => req.path === '/api/health',
+    skip: (req) => req.path === '/health',
 });
 app.use('/api/', apiLimiter);
 
@@ -305,6 +311,22 @@ app.post(['/ota/android-latest.json', '/ota/windows-latest.json'], (req, res) =>
 //
 //   * Everything else (images, fonts, manifest): default behaviour — modest
 //     cache with ETag revalidation, which is fine for binary assets.
+// Block unintended public access to release scripts/tarballs, backup files,
+// dev helpers, and dotfiles under public/ before express.static runs.
+app.use((req, res, next) => {
+    const p = (req.path || '').toLowerCase();
+    if (
+        p === '/release' ||
+        p.startsWith('/release/') ||
+        p.endsWith('.bak') ||
+        p === '/extract_colors.html' ||
+        p.split('/').some((seg) => seg.startsWith('.') && seg.length > 1)
+    ) {
+        return res.status(404).send('Not Found');
+    }
+    next();
+});
+
 app.use(
     express.static(path.join(__dirname, 'public'), {
         etag: true,
@@ -403,7 +425,7 @@ app.get('/api/health', async (req, res) => {
             name: 'Zachi Smart-POS',
             version: APP_VERSION,
             db: 'error',
-            error: err.message,
+            ...(IS_PROD ? {} : { error: err.message }),
         });
     }
 });
@@ -479,7 +501,6 @@ if (require.main === module) {
             const payload = {
                 version: releasedVersion,
                 released_at: new Date().toISOString(),
-                node_env: process.env.NODE_ENV || 'development',
             };
             fs.writeFileSync(versionPath, JSON.stringify(payload, null, 2) + '\n');
         } catch (err) {

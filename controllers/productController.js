@@ -390,16 +390,21 @@ async function importProducts(req, res) {
         }))
         .on('data', (data) => results.push(data))
         .on('end', async () => {
-            console.log(`[Import] Parsed ${results.length} rows from CSV.`);
-            for (const row of results) {
-                await processRow(row);
+            try {
+                console.log(`[Import] Parsed ${results.length} rows from CSV.`);
+                for (const row of results) {
+                    await processRow(row);
+                }
+                res.json({
+                    message: 'Import processed.',
+                    imported: importedCount,
+                    updated: updatedCount,
+                    errors: errors.length > 0 ? errors : undefined
+                });
+            } catch (err) {
+                console.error('Product CSV import error:', err);
+                if (!res.headersSent) res.status(500).json({ error: 'Failed to process CSV file.' });
             }
-            res.json({
-                message: 'Import processed.',
-                imported: importedCount,
-                updated: updatedCount,
-                errors: errors.length > 0 ? errors : undefined
-            });
         })
         .on('error', (err) => {
             console.error('CSV Parse Error:', err);
@@ -472,9 +477,6 @@ async function getImportTemplate(req, res) {
         console.log('Template sent successfully.');
     } catch (err) {
         console.error('CRITICAL ERROR in getImportTemplate:', err);
-        // FORCE WRITE TO FILE FOR DEBUGGING
-        const debugPath = path.join(__dirname, '../debug_template_error.txt');
-        fs.writeFileSync(debugPath, `Error at ${new Date()}: ${err.message}\nStack: ${err.stack}\n`);
 
         // Ensure response hasn't been sent
         if (!res.headersSent) {
@@ -539,6 +541,9 @@ async function bulkUpdate(req, res) {
         }
 
         const clean = ids.map(Number).filter(n => Number.isInteger(n) && n > 0);
+        if (clean.length === 0) {
+            return res.status(400).json({ error: 'No valid product IDs provided.' });
+        }
         const setClauses = fields.map((f, i) => `${f} = $${i + 1}`);
         const values = fields.map(f => updates[f]);
         const idPlaceholders = clean.map((_, i) => `$${fields.length + i + 1}`).join(', ');
@@ -651,6 +656,7 @@ async function mergeProducts(req, res) {
         }
 
         const placeholders = mergeIds.map((_, i) => `$${i + 1}`).join(', ');
+        const shiftedPlaceholders = mergeIds.map((_, i) => `$${i + 2}`).join(', ');
 
         // Sum stock from all absorbed products
         const stockRes = await client.query(
@@ -661,21 +667,27 @@ async function mergeProducts(req, res) {
 
         // Redirect sale_items
         await client.query(
-            `UPDATE sale_items SET product_id = $1 WHERE product_id IN (${placeholders})`,
+            `UPDATE sale_items SET product_id = $1 WHERE product_id IN (${shiftedPlaceholders})`,
             [keepId, ...mergeIds]
         );
 
         // Redirect inventory_movements
         await client.query(
-            `UPDATE inventory_movements SET product_id = $1 WHERE product_id IN (${placeholders})`,
+            `UPDATE inventory_movements SET product_id = $1 WHERE product_id IN (${shiftedPlaceholders})`,
             [keepId, ...mergeIds]
         );
 
-        // Redirect purchase_items if table exists
-        await client.query(
-            `UPDATE purchase_items SET product_id = $1 WHERE product_id IN (${placeholders})`,
-            [keepId, ...mergeIds]
-        ).catch(() => { }); // silently ignore if table does not exist
+        // Redirect purchase_items if table exists (SAVEPOINT protects the transaction)
+        await client.query('SAVEPOINT sp_merge_purchase_items');
+        try {
+            await client.query(
+                `UPDATE purchase_items SET product_id = $1 WHERE product_id IN (${shiftedPlaceholders})`,
+                [keepId, ...mergeIds]
+            );
+            await client.query('RELEASE SAVEPOINT sp_merge_purchase_items');
+        } catch (_) {
+            await client.query('ROLLBACK TO SAVEPOINT sp_merge_purchase_items');
+        }
 
         // Add absorbed stock to keeper
         const newQty = parseFloat(keepRes.rows[0].stock_quantity) + absorbedStock;
@@ -684,9 +696,9 @@ async function mergeProducts(req, res) {
             [newQty, keepId]
         );
 
-        // Record merge as an inventory movement
+        // Record merge as an inventory movement inside the same transaction
         if (absorbedStock > 0) {
-            await recordMovement(pool, keepId, 'ADJUSTMENT', absorbedStock, newQty,
+            await recordMovement(client, keepId, 'ADJUSTMENT', absorbedStock, newQty,
                 `Merged from product IDs: ${mergeIds.join(', ')}`, req.user.user_id, 'merge');
         }
 
@@ -705,9 +717,10 @@ async function mergeProducts(req, res) {
             stockAdded: absorbedStock
         });
     } catch (err) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         console.error('mergeProducts error:', err);
-        res.status(500).json({ error: err.message });
+        const msg = process.env.NODE_ENV === 'production' ? 'Server error merging products.' : err.message;
+        res.status(500).json({ error: msg });
     } finally {
         client.release();
     }

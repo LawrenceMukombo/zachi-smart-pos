@@ -345,11 +345,22 @@ const Sync = {
  */
 Sync._mergeIntoCache = async function _mergeIntoCache(endpoint, deltas, pk) {
     if (!deltas || deltas.length === 0) return;
+    let cached = null;
     let current = [];
+    let wrapperKey = null;
     try {
-        const cached = await DB.getCachedData(endpoint);
-        if (Array.isArray(cached)) current = cached;
-        else if (cached && Array.isArray(cached.data)) current = cached.data;
+        cached = await DB.getCachedData(endpoint);
+        if (Array.isArray(cached)) {
+            current = cached;
+        } else if (cached && typeof cached === 'object') {
+            for (const k of ['products', 'customers', 'services', 'data']) {
+                if (Array.isArray(cached[k])) {
+                    current = cached[k];
+                    wrapperKey = k;
+                    break;
+                }
+            }
+        }
     } catch (_) {
         current = [];
     }
@@ -357,7 +368,9 @@ Sync._mergeIntoCache = async function _mergeIntoCache(endpoint, deltas, pk) {
     for (const row of deltas) {
         if (row && row[pk] != null) byPk.set(row[pk], { ...byPk.get(row[pk]), ...row });
     }
-    await DB.cacheData(endpoint, Array.from(byPk.values()));
+    const merged = Array.from(byPk.values());
+    const payload = wrapperKey ? { ...cached, [wrapperKey]: merged } : merged;
+    await DB.cacheData(endpoint, payload);
 };
 
 /** Strip queue-only metadata fields when reconstructing a sale body. */

@@ -127,7 +127,7 @@ const SyncUI = {
           </div>
           <div class="modal-body" data-style="padding:14px 18px;color:#fff;max-height:60vh;overflow:auto;">
             <p data-style="opacity:0.8;margin:0 0 10px;font-size:0.85rem;">
-              Device: <code data-style="opacity:0.9;">${dev || '— not registered —'}</code><br>
+              Device: <code data-style="opacity:0.9;">${escapeHtml(dev || '— not registered —')}</code><br>
               Last push: ${lastPush ? new Date(lastPush).toLocaleString() : '— never —'}<br>
               Last pull: ${lastPull ? new Date(lastPull).toLocaleString() : '— never —'}
             </p>

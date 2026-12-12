@@ -16,7 +16,7 @@
  *     so deep-link refreshes work offline.
  */
 
-const CACHE_NAME = 'zachipos-shell-v6';
+const CACHE_NAME = 'zachipos-shell-v7';
 
 const PRECACHE_URLS = [
     '/',
@@ -37,7 +37,12 @@ const PRECACHE_URLS = [
     '/js/sync-ui.js',
     '/js/utils.js',
     '/js/utils/delegation.js',
+    '/js/utils/data-style.js',
+    '/js/utils/sortable.js',
+    '/js/utils/native.js',
     '/js/utils/scanner.js',
+    '/js/login-version.js',
+    '/js/notifications.js',
     '/js/lib/html5-qrcode.min.js',
     '/js/app.js',
     '/js/pos.js',
@@ -71,7 +76,9 @@ const PRECACHE_URLS = [
     '/js/auth-modal.js',
     '/favicon.ico',
     '/logo.png',
+    '/logo.jpg',
     '/manifest.json',
+    '/version.json',
 ];
 
 self.addEventListener('install', (event) => {

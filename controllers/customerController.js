@@ -190,15 +190,20 @@ async function importCustomers(req, res) {
         .pipe(csv())
         .on('data', (data) => results.push(data))
         .on('end', async () => {
-            for (const row of results) {
-                await processRow(row);
+            try {
+                for (const row of results) {
+                    await processRow(row);
+                }
+                res.json({
+                    message: 'Import processed.',
+                    imported: importedCount,
+                    updated: updatedCount,
+                    errors: errors.length > 0 ? errors : undefined
+                });
+            } catch (err) {
+                console.error('Customer CSV import error:', err);
+                if (!res.headersSent) res.status(500).json({ error: 'Failed to process CSV file.' });
             }
-            res.json({
-                message: 'Import processed.',
-                imported: importedCount,
-                updated: updatedCount,
-                errors: errors.length > 0 ? errors : undefined
-            });
         })
         .on('error', (err) => {
             console.error('CSV Parse Error:', err);

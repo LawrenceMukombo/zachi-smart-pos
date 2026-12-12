@@ -72,8 +72,8 @@ const Utils = {
         toast.innerHTML = `
           <div class="toast-icon">${icons[type] || 'ℹ'}</div>
           <div class="toast-body">
-            <div class="toast-title">${labels[type] || type}</div>
-            <div class="toast-msg">${message}</div>
+            <div class="toast-title">${this.escapeHtml(labels[type] || type)}</div>
+            <div class="toast-msg">${this.escapeHtml(message)}</div>
           </div>
           <button class="toast-close" title="Dismiss">✕</button>
           <div class="toast-progress"></div>
@@ -108,12 +108,12 @@ const Utils = {
             overlay.className = 'utils-confirm-overlay';
             overlay.innerHTML = `
               <div class="utils-confirm-dialog" role="dialog" aria-modal="true">
-                <div class="utils-confirm-icon utils-confirm-icon--${type}">${icons[type] || '?'}</div>
-                <div class="utils-confirm-title">${title}</div>
-                <div class="utils-confirm-msg">${message}</div>
+                <div class="utils-confirm-icon utils-confirm-icon--${this.escapeHtml(type)}">${icons[type] || '?'}</div>
+                <div class="utils-confirm-title">${this.escapeHtml(title)}</div>
+                <div class="utils-confirm-msg">${this.escapeHtml(message)}</div>
                 <div class="utils-confirm-actions">
-                  <button class="btn btn-outline utils-confirm-cancel">${cancelText}</button>
-                  <button class="btn btn-${type === 'danger' ? 'danger' : 'primary'} utils-confirm-ok">${confirmText}</button>
+                  <button class="btn btn-outline utils-confirm-cancel">${this.escapeHtml(cancelText)}</button>
+                  <button class="btn btn-${type === 'danger' ? 'danger' : 'primary'} utils-confirm-ok">${this.escapeHtml(confirmText)}</button>
                 </div>
               </div>
             `;
@@ -161,11 +161,11 @@ const Utils = {
             overlay.className = 'utils-confirm-overlay';
             overlay.innerHTML = `
               <div class="utils-confirm-dialog utils-prompt-dialog" role="dialog" aria-modal="true">
-                <div class="utils-confirm-icon utils-confirm-icon--${type}">${icons[type] || '✎'}</div>
-                <div class="utils-confirm-title">${title}</div>
-                <div class="utils-confirm-msg">${message}</div>
+                <div class="utils-confirm-icon utils-confirm-icon--${this.escapeHtml(type)}">${icons[type] || '✎'}</div>
+                <div class="utils-confirm-title">${this.escapeHtml(title)}</div>
+                <div class="utils-confirm-msg">${this.escapeHtml(message)}</div>
                 <div class="utils-prompt-input-wrapper">
-                  <input type="text" class="utils-prompt-input" value="${defaultValue}" placeholder="${placeholder}" autocomplete="off">
+                  <input type="text" class="utils-prompt-input" value="${this.escapeHtml(defaultValue)}" placeholder="${this.escapeHtml(placeholder)}" autocomplete="off">
                 </div>
                 <div class="utils-confirm-actions">
                   <button class="btn btn-outline utils-confirm-cancel">Cancel</button>
